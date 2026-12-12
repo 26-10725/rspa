@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>AI 가위바위보 게임기</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@1.3.1/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8/dist/teachablemachine-image.min.js"></script>
+  <style>
+    body { font-family: 'Malgun Gothic', sans-serif; text-align: center; margin-top: 30px; }
+    input { width: 350px; padding: 8px; font-size: 14px; }
+    button { padding: 10px 15px; font-size: 15px; margin: 5px; cursor: pointer; }
+    #webcam-container { margin: 20px auto; width: 240px; height: 240px; border: 2px solid #333; background: #eee; }
+    #status { font-size: 20px; font-weight: bold; margin: 10px; }
+    #big-display { font-size: 64px; font-weight: bold; color: #0066cc; margin-top: 20px; min-height: 80px; }
+  </style>
+</head>
+<body>
+
+  <h2>✌️✊🖐️ AI 가위바위보 게임기</h2>
+
+  <div>
+    <input type="text" id="model-url" placeholder="티처블 머신 모델 URL을 붙여넣으세요">
+  </div>
+
+  <div style="margin-top: 10px;">
+    <button onclick="initModel()">1. 모델·카메라 시작</button>
+    <button onclick="connectArduino()">2. 아두이노 연결</button>
+    <button id="start-btn" onclick="startGame()" disabled>3. 게임 시작</button>
+  </div>
+
+  <div id="webcam-container"></div>
+  <div id="status">모델 링크를 확인하고 1번 버튼을 눌러주세요.</div>
+  <div id="big-display"></div>
+
+  <script>
+    let model, webcam, port, writer;
+    let currentClass = "";
+    let currentProb = 0;
+    let loopTimer = null;
+
+    // 1. 모델과 카메라 시작
+    async function initModel() {
+      let url = document.getElementById("model-url").value.trim();
+      if (!url) {
+        alert("티처블 머신 URL을 입력해주세요!");
+        return;
+      }
+      if (!url.endsWith("/")) url += "/";
+
+      const statusEl = document.getElementById("status");
+      statusEl.innerText = "모델 불러오는 중... (3~5초 소요)";
+
+      try {
+        // 기존에 돌던 타이머가 있으면 초기화
+        if (loopTimer) clearInterval(loopTimer);
+
+        model = await tmImage.load(url + "model.json", url + "metadata.json");
+        statusEl.innerText = "카메라 켜는 중...";
+
+        webcam = new tmImage.Webcam(240, 240, true);
+        await webcam.setup();
+        await webcam.play();
+
+        const container = document.getElementById("webcam-container");
+        container.innerHTML = "";
+        container.appendChild(webcam.canvas);
+
+        // 첫 번째 인식을 즉시 한 번 실행해서 currentClass를 채움
+        await predictOnce();
+
+        // 이후 0.1초마다 반복 실행
+        loopTimer = setInterval(predictOnce, 100);
+      } catch (err) {
+        statusEl.innerText = "오류: " + err.message;
+        alert("1번 실행 실패! 원인을 확인하세요:\n" + err.message);
+      }
+    }
+
+    // 한 번 화면을 갱신하고 AI 예측 수행
+    async function predictOnce() {
+      try {
+        webcam.update();
+        const prediction = await model.predict(webcam.canvas);
+
+        let highest = prediction[0];
+        for (let i = 1; i < prediction.length; i++) {
+          if (prediction[i].probability > highest.probability) {
+            highest = prediction[i];
+          }
+        }
+
+        currentClass = highest.className;
+        currentProb = highest.probability;
+
+        const percent = (currentProb * 100).toFixed(1);
+        document.getElementById("status").innerText = `인식 중: ${currentClass} (${percent}%)`;
+      } catch (err) {
+        document.getElementById("status").innerText = "인식 오류: " + err.message;
+        clearInterval(loopTimer);
+      }
+    }
+
+    // 2. 아두이노 연결
+    async function connectArduino() {
+      try {
+        port = await navigator.serial.requestPort();
+        await port.open({ baudRate: 9600 });
+        writer = port.writable.getWriter();
+
+        alert("아두이노 연결 성공!");
+        document.getElementById("start-btn").disabled = false;
+      } catch (err) {
+        alert("아두이노 연결 실패: " + err.message);
+      }
+    }
+
+    // 3. 게임 시작 (3, 2, 1 카운트다운)
+    function startGame() {
+      if (!model || !currentClass) {
+        alert("아직 카메라 인식이 준비되지 않았습니다. 화면에 '인식 중: ...'이 뜬 뒤에 눌러주세요!");
+        return;
+      }
+
+      const display = document.getElementById("big-display");
+      let count = 3;
+      display.innerText = count;
+
+      const timer = setInterval(async () => {
+        count--;
+        if (count > 0) {
+          display.innerText = count;
+        } else {
+          clearInterval(timer);
+          await judgeAndSend();
+        }
+      }, 1000);
+    }
+
+    // 결과 판정 및 아두이노 전송
+    async function judgeAndSend() {
+      const display = document.getElementById("big-display");
+      const map = { "가위": "S", "바위": "R", "보": "P" };
+
+      if (currentProb < 0.8 || !map[currentClass]) {
+        display.innerText = `다시! (${currentClass})`;
+        return;
+      }
+
+      display.innerText = `${currentClass}!`;
+      const encoder = new TextEncoder();
+      await writer.write(encoder.encode(map[currentClass]));
+    }
+  </script>
+
+</body>
+</html>
